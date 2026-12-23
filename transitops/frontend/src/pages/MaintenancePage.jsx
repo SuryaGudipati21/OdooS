@@ -163,7 +163,7 @@ const MaintenancePage = () => {
     return (
         <div className="p-8">
             {/* Header */}
-            <div className="flex justify-between items-center mb-8">
+            <div className="flex flex-col lg:flex-row justify-between items-center mb-8">
                 <div>
                     <h1 className="text-3xl font-bold flex items-center gap-3">
                         <Wrench />
@@ -173,7 +173,7 @@ const MaintenancePage = () => {
                         Manage vehicle maintenance records.
                     </p>
                 </div>
-                <div className="flex gap-3">
+                <div className="flex gap-3 mt-5 lg:mt-0">
                     <button
                         onClick={loadData}
                         className="border rounded-lg px-5 py-2 flex items-center gap-2"

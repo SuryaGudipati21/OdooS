@@ -1,6 +1,7 @@
 // Owner: Dev D
 import { useEffect, useState } from "react";
 import { getTrips } from "../api/tripApi";
+import { getExpiringLicenses } from "../api/driverApi";
 import Card from "../components/common/Card.jsx";
 import Badge from "../components/common/Badge.jsx";
 import { getDashboardKPIs } from "../api/kpiservices";
@@ -12,24 +13,34 @@ const STATUS_BADGE_MAP = {
   Cancelled: "unavailable",
 };
 
+const expiryText = (daysLeft) => {
+  if (daysLeft === 0) return "Expires today";
+  const days = `${Math.abs(daysLeft)} ${Math.abs(daysLeft) === 1 ? "day" : "days"}`;
+  return daysLeft < 0 ? `Expired ${days} ago` : `Expires in ${days}`;
+};
+
 export default function DashboardPage() {
   const [vehicleType, setVehicleType] = useState("All");
   const [status, setStatus] = useState("All");
   const [search, setSearch] = useState("");
   const [summary, setSummary] = useState(null);
   const [recentTrips, setRecentTrips] = useState([]);
+  const [licenses, setLicenses] = useState(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
   useEffect(() => {
     const loadDashboard = async () => {
       try {
-        const [kpiData, tripsResponse] = await Promise.all([
+        const [kpiData, tripsResponse, licenseList] = await Promise.all([
           getDashboardKPIs(),
           getTrips(),
+          // The dashboard still opens without this list, for example while the server runs an older version.
+          getExpiringLicenses().then((response) => response.data, () => null),
         ]);
         setSummary(kpiData);
         setRecentTrips(tripsResponse.data.slice(0, 5));
+        setLicenses(licenseList);
       } catch (err) {
         console.error("Failed to load dashboard data:", err);
         setError("Unable to load dashboard data. Check whether the backend server is running.");
@@ -66,6 +77,15 @@ export default function DashboardPage() {
     { title: "Drivers On Duty", value: summary.drivers_on_duty, accent: "border-green-500", valueColor: "text-green-600" },
     { title: "Fleet Utilization", value: `${summary.fleet_utilization_percent}%`, accent: "border-purple-500", valueColor: "text-purple-600" },
   ];
+
+  if (licenses) {
+    kpis.push({
+      title: "Licenses to Renew",
+      value: licenses.length,
+      accent: licenses.length ? "border-red-500" : "border-gray-400",
+      valueColor: licenses.length ? "text-red-600" : "text-gray-600",
+    });
+  }
 
   const breakdown = summary.vehicle_status_breakdown || {};
   const totalForBreakdown = Object.values(breakdown).reduce((a, b) => a + b, 0) || 1;
@@ -131,7 +151,7 @@ export default function DashboardPage() {
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
       {/* Recent Trips */}
-      <div className="lg:col-span-2">
+      <div className="lg:col-span-2 space-y-6">
         <Card>
           <h2 className="text-sm font-semibold text-gray-700 uppercase tracking-wide mb-4">Recent Trips</h2>
           <table className="w-full text-sm">
@@ -157,6 +177,35 @@ export default function DashboardPage() {
             </tbody>
           </table>
         </Card>
+
+        {/* Licenses to Renew: expired, or expiring within 30 days */}
+        {licenses?.length > 0 && (
+          <Card>
+            <h2 className="text-sm font-semibold text-gray-700 uppercase tracking-wide mb-4">Licenses to Renew</h2>
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="text-left text-gray-400 border-b">
+                  <th className="pb-2 font-medium">Driver</th>
+                  <th className="pb-2 font-medium">Expiry Date</th>
+                  <th className="pb-2 font-medium">Status</th>
+                </tr>
+              </thead>
+              <tbody>
+                {licenses.slice(0, 5).map((license) => (
+                  <tr key={license.id} className="border-b last:border-0">
+                    <td className="py-3 font-medium text-gray-700">{license.name}</td>
+                    <td className="py-3 text-gray-600 whitespace-nowrap">{license.license_expiry_date}</td>
+                    <td className="py-3 whitespace-nowrap">
+                      <Badge status={license.days_left < 0 ? "unavailable" : "warning"}>
+                        {expiryText(license.days_left)}
+                      </Badge>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </Card>
+        )}
       </div>
 
       {/* Vehicle Status Breakdown */}
