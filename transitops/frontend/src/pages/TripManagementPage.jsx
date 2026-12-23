@@ -180,7 +180,7 @@ const TripManagementPage = () => {
 
         <div className="p-8">
 
-            <div className="flex justify-between items-center mb-8">
+            <div className="flex flex-col lg:flex-row justify-between items-center mb-8">
 
                 <div>
 
@@ -200,7 +200,7 @@ const TripManagementPage = () => {
 
                 </div>
 
-                <div className="flex gap-3">
+                <div className="flex gap-3 mt-5 lg:mt-0">
 
                     <button
 
@@ -329,7 +329,7 @@ const TripManagementPage = () => {
 
             {/* Trip Table */}
 
-            <div className="bg-white rounded-xl shadow overflow-hidden">
+            <div className="bg-white rounded-xl shadow overflow-x-auto">
 
                 {loading ? (
 
