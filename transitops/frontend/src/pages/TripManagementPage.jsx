@@ -45,11 +45,21 @@ const TripManagementPage = () => {
 
     const [showCompleteModal, setShowCompleteModal] = useState(false);
 
+    const [error, setError] = useState("");
+
+    const [refusal, setRefusal] = useState("");
+
+    const [busyTrip, setBusyTrip] = useState(null);
+
     const loadData = async () => {
 
         try {
 
             setLoading(true);
+
+            setError("");
+
+            setRefusal("");
 
             const [
 
@@ -93,6 +103,8 @@ const TripManagementPage = () => {
 
             console.error(err);
 
+            setError("Unable to load trips.");
+
         }
 
         finally {
@@ -108,6 +120,21 @@ const TripManagementPage = () => {
         loadData();
 
     }, []);
+
+    // The server checks every rule again, so it can refuse. Then show its reason and the current list:
+    // often somebody else has just used the same vehicle or driver.
+    const changeTrip = async (action, trip) => {
+        let reason = "";
+        setBusyTrip(trip.id);
+        try {
+            await action(trip.id);
+        } catch (err) {
+            reason = err.response?.data?.detail || "Unable to change the trip.";
+        }
+        await loadData();
+        setRefusal(reason);
+        setBusyTrip(null);
+    };
 
     const getVehicleLabel = (vehicleId) => {
         const vehicle = allVehicles.find((v) => v.id === vehicleId);
@@ -294,6 +321,12 @@ const TripManagementPage = () => {
                 </div>
 
             </div>
+            {refusal && (
+                <div role="alert" className="bg-red-100 border border-red-300 text-red-700 rounded-lg p-3 mb-6">
+                    {refusal}
+                </div>
+            )}
+
             {/* Trip Table */}
 
             <div className="bg-white rounded-xl shadow overflow-hidden">
@@ -304,6 +337,12 @@ const TripManagementPage = () => {
 
                         <div className="animate-spin rounded-full h-12 w-12 border-b-4 border-purple-700"></div>
 
+                    </div>
+
+                ) : error ? (
+
+                    <div className="text-center py-12 text-red-600 font-semibold">
+                        {error}
                     </div>
 
                 ) : filteredTrips.length === 0 ? (
@@ -456,15 +495,13 @@ const TripManagementPage = () => {
 
                                                 <button
 
-                                                    onClick={async () => {
+                                                    onClick={() => changeTrip(dispatchTrip, trip)}
 
-                                                        await dispatchTrip(trip.id);
+                                                    disabled={busyTrip === trip.id}
 
-                                                        loadData();
+                                                    title="Dispatch trip"
 
-                                                    }}
-
-                                                    className="bg-blue-600 hover:bg-blue-700 text-white rounded p-2"
+                                                    className="bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded p-2"
 
                                                 >
 
@@ -485,7 +522,11 @@ const TripManagementPage = () => {
 
                                                     }}
 
-                                                    className="bg-green-600 hover:bg-green-700 text-white rounded p-2"
+                                                    disabled={busyTrip === trip.id}
+
+                                                    title="Complete trip"
+
+                                                    className="bg-green-600 hover:bg-green-700 disabled:opacity-50 text-white rounded p-2"
 
                                                 >
 
@@ -501,15 +542,13 @@ const TripManagementPage = () => {
 
                                                 <button
 
-                                                    onClick={async () => {
+                                                    onClick={() => changeTrip(cancelTrip, trip)}
 
-                                                        await cancelTrip(trip.id);
+                                                    disabled={busyTrip === trip.id}
 
-                                                        loadData();
+                                                    title="Cancel trip"
 
-                                                    }}
-
-                                                    className="bg-red-600 hover:bg-red-700 text-white rounded p-2"
+                                                    className="bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white rounded p-2"
 
                                                 >
 
@@ -669,6 +708,8 @@ const TripManagementPage = () => {
                         <label className="font-medium">Final Odometer (km)</label>
                         <input
                             type="number"
+                            min="0"
+                            step="any"
                             className="w-full border rounded-lg p-3 mt-2"
                             name="final_odometer"
                             value={form.final_odometer}
@@ -681,6 +722,8 @@ const TripManagementPage = () => {
                         <label className="font-medium">Fuel Consumed (L)</label>
                         <input
                             type="number"
+                            min="0"
+                            step="any"
                             className="w-full border rounded-lg p-3 mt-2"
                             name="fuel_consumed"
                             value={form.fuel_consumed}
@@ -1001,6 +1044,10 @@ const TripManagementPage = () => {
 
                         type="number"
 
+                        min="0.1"
+
+                        step="any"
+
                         className="w-full border rounded-lg p-3 mt-2"
 
                         name="cargo_weight"
@@ -1026,6 +1073,10 @@ const TripManagementPage = () => {
                     <input
 
                         type="number"
+
+                        min="0.1"
+
+                        step="any"
 
                         className="w-full border rounded-lg p-3 mt-2"
 
