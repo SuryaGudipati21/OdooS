@@ -9,6 +9,8 @@ from app.services import trip_service
 router = APIRouter()
 
 def _rule_error(error: trip_service.TripRuleError) -> HTTPException:
+    if isinstance(error, trip_service.TripNotFoundError):
+        return HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(error))
     return HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(error))
 
 
