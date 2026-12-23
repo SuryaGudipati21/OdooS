@@ -4,7 +4,7 @@ Aggregation queries for Dashboard + Reports.
 
 Formulas (per the hackathon roadmap):
 - Fleet Utilization % = (vehicles On Trip / total non-retired vehicles) * 100
-- Fuel Efficiency      = total actual distance / total fuel liters, per vehicle
+- Fuel Efficiency      = distance / fuel of the completed trips, per vehicle
 - Operational Cost     = total fuel cost + total expense amount, per vehicle
 - ROI                  = (Revenue - Operational Cost) / Acquisition Cost
 
@@ -80,19 +80,23 @@ def get_dashboard_summary(db: Session) -> dict:
 
 
 def get_fuel_efficiency_by_vehicle(db: Session) -> list[dict]:
-    """Distance/fuel per vehicle, using completed trips' actual_distance."""
+    """Kilometers per liter. Distance and fuel come from the same trips: a fuel log says how much was
+    bought, not how much a trip used, and a trip without a fuel reading would make the figure too good."""
     vehicles = db.query(Vehicle).all()
     results = []
     for vehicle in vehicles:
-        total_distance = (
-            db.query(func.coalesce(func.sum(Trip.actual_distance), 0.0))
-            .filter(Trip.vehicle_id == vehicle.id, Trip.status == TripStatus.completed)
-            .scalar()
-        )
-        total_fuel = (
-            db.query(func.coalesce(func.sum(FuelLog.liters), 0.0))
-            .filter(FuelLog.vehicle_id == vehicle.id)
-            .scalar()
+        total_distance, total_fuel = (
+            db.query(
+                func.coalesce(func.sum(Trip.actual_distance), 0.0),
+                func.coalesce(func.sum(Trip.fuel_consumed), 0.0),
+            )
+            .filter(
+                Trip.vehicle_id == vehicle.id,
+                Trip.status == TripStatus.completed,
+                Trip.actual_distance.isnot(None),
+                Trip.fuel_consumed.isnot(None),
+            )
+            .one()
         )
         efficiency = (total_distance / total_fuel) if total_fuel else None
         results.append({
