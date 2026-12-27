@@ -11,7 +11,7 @@ export default function Navbar() {
   }
 
   return (
-    <nav className="flex gap-4 p-4 border-b items-center">
+    <nav className="flex flex-wrap gap-4 p-4 border-b items-center">
       <Link to="/dashboard">Dashboard</Link>
       <Link to="/vehicles">Vehicles</Link>
       <Link to="/drivers">Drivers</Link>

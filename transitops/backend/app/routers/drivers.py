@@ -3,13 +3,14 @@ Owner: Dev A
 """
 from datetime import date
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
 from app.core.security import get_current_user, require_role
 from app.database import get_db
 from app.models.driver import Driver, DriverStatus
+from app.services import license_service
 
 router = APIRouter()
 
@@ -67,6 +68,16 @@ def list_drivers(
 @router.get("/available")
 def list_available_drivers(db: Session = Depends(get_db), user=Depends(get_current_user)):
     return db.query(Driver).filter(Driver.status == DriverStatus.available).all()
+
+
+# Must stay above /{driver_id}, which would read "license-expiry" as a driver number.
+@router.get("/license-expiry")
+def list_licenses_to_renew(
+    days: int = Query(default=30, ge=0, le=365),
+    db: Session = Depends(get_db),
+    user=Depends(get_current_user),
+):
+    return license_service.licenses_to_renew(db, within_days=days)
 
 
 @router.get("/{driver_id}")

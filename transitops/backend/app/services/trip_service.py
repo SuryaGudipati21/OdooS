@@ -1,4 +1,12 @@
-from datetime import date
+"""What can happen to a trip, and what that does to its vehicle and its driver.
+
+    Draft ----> Dispatched ----> Completed
+      |             |
+      +-------------+----------> Cancelled
+
+Every action works the same way: lock the rows, check the rules, change the statuses, and save
+it all with one commit. A broken rule raises TripRuleError, and then nothing is saved.
+"""
 from typing import Optional
 
 from sqlalchemy.orm import Session
@@ -6,93 +14,55 @@ from sqlalchemy.orm import Session
 from app.models.driver import Driver, DriverStatus
 from app.models.trip import Trip, TripStatus
 from app.models.vehicle import Vehicle, VehicleStatus
+from app.services.license_service import days_left
+from app.services.transactions import all_or_nothing, get_locked
+
+# Where a trip can go next. Completed and Cancelled are final, so they are not listed.
+NEXT_STEPS = {
+    TripStatus.draft: (TripStatus.dispatched, TripStatus.cancelled),
+    TripStatus.dispatched: (TripStatus.completed, TripStatus.cancelled),
+}
 
 
 class TripRuleError(ValueError):
-    """Raised when an operation would violate a transport business rule."""
+    """The action breaks a transport rule. The text is shown to the user."""
 
 
-def _get_trip(db: Session, trip_id: int) -> Trip:
-    trip = db.get(Trip, trip_id)
-    if not trip:
-        raise TripRuleError("Trip not found")
-    return trip
-
-
-def _get_vehicle(db: Session, vehicle_id: int) -> Vehicle:
-    vehicle = db.get(Vehicle, vehicle_id)
-    if not vehicle:
-        raise TripRuleError("Vehicle not found")
-    return vehicle
-
-
-def _get_driver(db: Session, driver_id: int) -> Driver:
-    driver = db.get(Driver, driver_id)
-    if not driver:
-        raise TripRuleError("Driver not found")
-    return driver
-
-
-def _validate_cargo(vehicle: Vehicle, cargo_weight: float) -> None:
-    if cargo_weight <= 0:
-        raise TripRuleError("Cargo weight must be greater than zero")
-    if cargo_weight > vehicle.max_load_capacity:
-        raise TripRuleError("Cargo weight exceeds the vehicle's maximum load capacity")
-
-
-def _validate_dispatch_resources(vehicle: Vehicle, driver: Driver) -> None:
-    if vehicle.status != VehicleStatus.available:
-        raise TripRuleError("Vehicle must be Available to be dispatched")
-    if driver.status == DriverStatus.suspended:
-        raise TripRuleError("Suspended drivers cannot be assigned to trips")
-    if driver.license_expiry_date < date.today():
-        raise TripRuleError("Driver license has expired")
-    if driver.status != DriverStatus.available:
-        raise TripRuleError("Driver must be Available to be dispatched")
-
-
-def _commit(db: Session) -> None:
-    try:
-        db.commit()
-    except Exception:
-        db.rollback()
-        raise
+class TripNotFoundError(TripRuleError):
+    """There is no trip with this number."""
 
 
 def create_trip(
     db: Session, *, source: str, destination: str, vehicle_id: int, driver_id: int,
     cargo_weight: float, planned_distance: float,
 ) -> Trip:
-    """Create a draft trip after checking its vehicle and load are valid."""
+    """Save a draft. It does not reserve anything, so dispatch_trip checks the same rules again."""
     if planned_distance <= 0:
         raise TripRuleError("Planned distance must be greater than zero")
-    vehicle = _get_vehicle(db, vehicle_id)
-    driver = _get_driver(db, driver_id)
-    _validate_cargo(vehicle, cargo_weight)
-    _validate_dispatch_resources(vehicle, driver)
-    trip = Trip(source=source, destination=destination, vehicle_id=vehicle_id,
-                driver_id=driver_id, cargo_weight=cargo_weight,
-                planned_distance=planned_distance, status=TripStatus.draft)
-    db.add(trip)
-    _commit(db)
+    vehicle = db.get(Vehicle, vehicle_id)
+    if vehicle is None:
+        raise TripRuleError("Vehicle not found")
+    driver = db.get(Driver, driver_id)
+    if driver is None:
+        raise TripRuleError("Driver not found")
+    _check_ready(vehicle, driver, cargo_weight)
+
+    trip = Trip(source=source, destination=destination, vehicle_id=vehicle_id, driver_id=driver_id,
+                cargo_weight=cargo_weight, planned_distance=planned_distance, status=TripStatus.draft)
+    with all_or_nothing(db):
+        db.add(trip)
     db.refresh(trip)
     return trip
 
 
 def dispatch_trip(db: Session, trip_id: int) -> Trip:
-    """Atomically dispatch a draft trip and reserve its vehicle and driver."""
-    trip = _get_trip(db, trip_id)
-    if trip.status != TripStatus.draft:
-        raise TripRuleError("Only Draft trips can be dispatched")
-    vehicle = _get_vehicle(db, trip.vehicle_id)
-    driver = _get_driver(db, trip.driver_id)
-    _validate_cargo(vehicle, trip.cargo_weight)
-    _validate_dispatch_resources(vehicle, driver)
-
-    trip.status = TripStatus.dispatched
-    vehicle.status = VehicleStatus.on_trip
-    driver.status = DriverStatus.on_trip
-    _commit(db)
+    """Send the vehicle and the driver out. From now on nobody else can use them."""
+    with all_or_nothing(db):
+        trip, vehicle, driver = _lock_trip(db, trip_id)
+        _move(trip, TripStatus.dispatched)
+        _check_ready(vehicle, driver, trip.cargo_weight)
+        vehicle.status = VehicleStatus.on_trip
+        driver.status = DriverStatus.on_trip
     db.refresh(trip)
     return trip
 
@@ -101,44 +71,89 @@ def complete_trip(
     db: Session, trip_id: int, *, actual_distance: Optional[float] = None,
     final_odometer: Optional[float] = None, fuel_consumed: Optional[float] = None,
 ) -> Trip:
-    """Complete a dispatched trip and return its resources to the available pool."""
-    trip = _get_trip(db, trip_id)
-    if trip.status != TripStatus.dispatched:
-        raise TripRuleError("Only Dispatched trips can be completed")
-    if actual_distance is not None and actual_distance < 0:
-        raise TripRuleError("Actual distance cannot be negative")
-    if fuel_consumed is not None and fuel_consumed < 0:
-        raise TripRuleError("Fuel consumed cannot be negative")
+    """Write down how the trip went and free the vehicle and the driver.
 
-    vehicle = _get_vehicle(db, trip.vehicle_id)
-    driver = _get_driver(db, trip.driver_id)
-    if final_odometer is not None and final_odometer < vehicle.odometer:
-        raise TripRuleError("Final odometer cannot be lower than the current odometer")
+    The distance and the final odometer say the same thing, so one is worked out from the other.
+    """
+    with all_or_nothing(db):
+        trip, vehicle, driver = _lock_trip(db, trip_id)
+        _move(trip, TripStatus.completed)
+        if actual_distance is not None and actual_distance < 0:
+            raise TripRuleError("Actual distance cannot be negative")
+        if fuel_consumed is not None and fuel_consumed < 0:
+            raise TripRuleError("Fuel consumed cannot be negative")
 
-    trip.actual_distance = actual_distance
-    trip.final_odometer = final_odometer
-    trip.fuel_consumed = fuel_consumed
-    trip.status = TripStatus.completed
-    if final_odometer is not None:
-        vehicle.odometer = final_odometer
-    vehicle.status = VehicleStatus.available
-    driver.status = DriverStatus.available
-    _commit(db)
+        odometer = vehicle.odometer or 0
+        if final_odometer is not None and final_odometer < odometer:
+            raise TripRuleError(f"Final odometer cannot be lower than the current odometer ({_number(odometer)} km)")
+        if final_odometer is None and actual_distance is not None:
+            final_odometer = round(odometer + actual_distance, 2)
+        if actual_distance is None and final_odometer is not None:
+            actual_distance = round(final_odometer - odometer, 2)
+
+        trip.actual_distance = actual_distance
+        trip.final_odometer = final_odometer
+        trip.fuel_consumed = fuel_consumed
+        if final_odometer is not None:
+            vehicle.odometer = final_odometer
+        _release(vehicle, driver)
     db.refresh(trip)
     return trip
 
 
 def cancel_trip(db: Session, trip_id: int) -> Trip:
-    """Cancel a draft or dispatched trip; dispatched resources are released."""
-    trip = _get_trip(db, trip_id)
-    if trip.status not in (TripStatus.draft, TripStatus.dispatched):
-        raise TripRuleError("Only Draft or Dispatched trips can be cancelled")
-    if trip.status == TripStatus.dispatched:
-        vehicle = _get_vehicle(db, trip.vehicle_id)
-        driver = _get_driver(db, trip.driver_id)
-        vehicle.status = VehicleStatus.available
-        driver.status = DriverStatus.available
-    trip.status = TripStatus.cancelled
-    _commit(db)
+    """Call the trip off. Only a dispatched trip has a vehicle and a driver to give back."""
+    with all_or_nothing(db):
+        trip, vehicle, driver = _lock_trip(db, trip_id)
+        was_dispatched = trip.status == TripStatus.dispatched
+        _move(trip, TripStatus.cancelled)
+        if was_dispatched:
+            _release(vehicle, driver)
     db.refresh(trip)
     return trip
+
+
+def _lock_trip(db: Session, trip_id: int) -> tuple[Trip, Vehicle, Driver]:
+    trip = get_locked(db, Trip, trip_id)
+    if trip is None:
+        raise TripNotFoundError("Trip not found")
+    return trip, get_locked(db, Vehicle, trip.vehicle_id), get_locked(db, Driver, trip.driver_id)
+
+
+def _move(trip: Trip, step: TripStatus) -> None:
+    """Take the next step, if NEXT_STEPS allows it from where the trip is now."""
+    allowed_from = [status for status, steps in NEXT_STEPS.items() if step in steps]
+    if trip.status not in allowed_from:
+        names = " or ".join(status.value for status in allowed_from)
+        raise TripRuleError(f"Only {names} trips can be {step.value.lower()}")
+    trip.status = step
+
+
+def _check_ready(vehicle: Vehicle, driver: Driver, cargo_weight: float) -> None:
+    """The vehicle can carry the cargo, both are free, and the driver is allowed to drive today."""
+    if cargo_weight <= 0:
+        raise TripRuleError("Cargo weight must be greater than zero")
+    if cargo_weight > vehicle.max_load_capacity:
+        raise TripRuleError(f"Cargo of {_number(cargo_weight)} kg exceeds the {_number(vehicle.max_load_capacity)} kg "
+                            f"that vehicle {vehicle.registration_number} can carry")
+    if vehicle.status != VehicleStatus.available:
+        raise TripRuleError(f"Vehicle {vehicle.registration_number} is {vehicle.status.value}. "
+                            "Only an Available vehicle can take a trip.")
+    if driver.status != DriverStatus.available:
+        raise TripRuleError(f"Driver {driver.name} is {driver.status.value}. "
+                            "Only an Available driver can take a trip.")
+    if days_left(driver) < 0:
+        raise TripRuleError(f"The license of driver {driver.name} expired on {driver.license_expiry_date}")
+
+
+def _release(vehicle: Vehicle, driver: Driver) -> None:
+    """Free both for the next trip. A vehicle retired or a driver suspended meanwhile stays that way."""
+    if vehicle.status == VehicleStatus.on_trip:
+        vehicle.status = VehicleStatus.available
+    if driver.status == DriverStatus.on_trip:
+        driver.status = DriverStatus.available
+
+
+def _number(value: float) -> str:
+    """500.0 as "500" and 1234567.5 as "1234567.5"."""
+    return f"{value:.10g}"

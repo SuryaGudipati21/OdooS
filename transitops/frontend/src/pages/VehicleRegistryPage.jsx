@@ -334,7 +334,7 @@ const confirmDelete = async () => {
             </div>
             {/* Vehicle Table */}
 
-            <div className="bg-white rounded-xl shadow overflow-hidden">
+            <div className="bg-white rounded-xl shadow overflow-x-auto">
 
                 {loading ? (
 

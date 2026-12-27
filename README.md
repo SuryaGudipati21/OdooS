@@ -36,7 +36,7 @@ Replaces spreadsheets and manual logbooks with a single system that enforces bus
   - Cargo weight cannot exceed vehicle's maximum load capacity
   - Only Available vehicles/drivers can be assigned to a trip
   - Drivers with expired licenses or Suspended status are rejected
-  - A vehicle or driver already On Trip cannot be double-assigned
+  - A vehicle or driver already On Trip cannot be double-assigned, not even when two people dispatch at the same moment
 
 ![Trip validation rejecting an over-capacity or expired-license assignment](./Screenshots/trip-validation.png)
 
@@ -58,6 +58,7 @@ Replaces spreadsheets and manual logbooks with a single system that enforces bus
 - [x] CSV export
 
 ### Bonus
+- [x] Dashboard reminder for licenses that have expired or expire within 30 days
 - [ ] Email reminders for expiring licenses
 - [ ] Vehicle document management
 - [x] Search, filters, and sorting
@@ -128,6 +129,21 @@ npm run dev
 
 Frontend runs at `http://localhost:5173`.
 
+### Tests
+
+```bash
+cd backend
+python -m pytest
+```
+
+Nothing has to be started first: most tests use an empty SQLite database in memory. The tests for two people working at the same moment need PostgreSQL and are skipped without it. To run them too, give the address of the Docker database:
+
+```bash
+TEST_DATABASE_URL=postgresql://transitops:transitops@localhost:5432/transitops python -m pytest
+```
+
+They create a schema of their own and remove it afterwards, so your data is not touched. GitHub runs all tests for every pull request.
+
 ---
 
 ## Demo Credentials
@@ -189,5 +205,6 @@ Seed data also includes 5 vehicles and 5 drivers in varied statuses (including o
 ## Architecture Notes
 
 - **State machines are centralized**: trip and maintenance status transitions live in dedicated service modules (`services/trip_service.py`, `services/maintenance_service.py`) rather than scattered across route handlers, so the vehicle/driver status fields never drift out of sync with trip/maintenance state.
+- **Two people at once**: every trip and maintenance action first locks the rows it will change (`SELECT ... FOR UPDATE`), always in the same order: trip or maintenance log, vehicle, driver. The second person waits a moment and is then told why the action is no longer possible. Because everybody uses the same order, two requests never get stuck waiting for each other.
 - **Role-based access control** is enforced via a reusable FastAPI dependency (`require_role(...)`), not duplicated per endpoint.
 - **Realistic account provisioning**: signup creates an Employee-equivalent account only — role elevation is a deliberate admin action, not self-service.

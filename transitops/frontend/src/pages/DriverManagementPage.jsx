@@ -16,6 +16,13 @@ import {
     deleteDriver,
 } from "../api/driverApi";
 
+// A day written like the server writes it, for example "2026-12-23".
+const dayFromNow = (days) => {
+    const day = new Date();
+    day.setDate(day.getDate() + days);
+    return day.toLocaleDateString("en-CA");
+};
+
 const DriverManagementPage = () => {
 
     const [drivers, setDrivers] = useState([]);
@@ -295,7 +302,7 @@ const DriverManagementPage = () => {
             </div>
             {/* Driver Table */}
 
-            <div className="bg-white rounded-xl shadow overflow-hidden">
+            <div className="bg-white rounded-xl shadow overflow-x-auto">
 
                 {loading ? (
 
@@ -365,9 +372,10 @@ const DriverManagementPage = () => {
 
                             {displayedDrivers.map((driver) => {
 
-                                const expiryDate = new Date(driver.license_expiry_date);
+                                // A license is valid until the end of its last day.
+                                const isExpired = driver.license_expiry_date < dayFromNow(0);
 
-                                const isExpired = expiryDate < new Date();
+                                const expiresSoon = driver.license_expiry_date <= dayFromNow(30);
 
                                 return (
 
@@ -414,6 +422,8 @@ const DriverManagementPage = () => {
                                                 className={`px-3 py-1 rounded-full text-sm font-medium ${
                                                     isExpired
                                                         ? "bg-red-100 text-red-700"
+                                                        : expiresSoon
+                                                        ? "bg-yellow-100 text-yellow-700"
                                                         : "bg-green-100 text-green-700"
                                                 }`}
                                             >
